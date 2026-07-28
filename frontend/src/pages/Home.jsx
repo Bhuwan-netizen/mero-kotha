@@ -178,10 +178,14 @@ const Home = () => {
       <section className="hero">
         <div className="container">
           <h1 className="hero-title">
-            Find Your Next <span>Kotha</span> in Jhapa
+            Find Your Next <span>Kotha</span> in Jhapa <br />
+             <h6>Mainly For Birtamode</h6>
+             
+           {/* The #1 Room Rental Platform in Jhapa */}
           </h1>
           <p className="hero-subtitle">
             Explore rooms, flats, and houses for rent across all municipalities of Jhapa district, Nepal.
+            
           </p>
           {loading && (
             <p style={{ fontSize: '1.75rem', fontWeight: 700, color: 'var(--primary)', marginTop: '1rem' }}>
