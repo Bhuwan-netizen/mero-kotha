@@ -6,7 +6,7 @@ import { cldImg, IMG } from '../utils/cloudinary';
 
 const ListingDetail = () => {
   const { id } = useParams();
-  const { API_URL, user, isSaved, toggleSave } = useContext(AuthContext);
+  const { API_URL, user, token, isSaved, toggleSave } = useContext(AuthContext);
   const navigate = useNavigate();
   const routerLocation = useLocation();
 
@@ -20,7 +20,10 @@ const ListingDetail = () => {
       setLoading(true);
       setError(null);
       try {
-        const res = await fetch(`${API_URL}/listings/${id}`);
+        // Send the login token (if any) so owners/admins can preview pending listings.
+        const res = await fetch(`${API_URL}/listings/${id}`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
         const data = await res.json();
 
         if (data.success) {

@@ -4,6 +4,7 @@ const cloudinary = require('../config/cloudinary');
 const User = require('../models/User');
 const Listing = require('../models/Listing');
 const { protect, admin } = require('../middleware/auth');
+const { serverError, escapeRegex } = require('../utils/errors');
 
 // Every route in this file requires a logged-in admin.
 router.use(protect, admin);
@@ -46,7 +47,7 @@ router.get('/stats', async (req, res) => {
       },
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    serverError(res, error);
   }
 });
 
@@ -60,13 +61,14 @@ router.get('/listings', async (req, res) => {
     if (status && ['pending', 'approved', 'rejected'].includes(status)) {
       query.status = status;
     }
-    if (search) {
+    if (typeof search === 'string' && search.trim()) {
+      const term = escapeRegex(search.trim().slice(0, 100));
       query.$or = [
-        { title: { $regex: search, $options: 'i' } },
-        { location: { $regex: search, $options: 'i' } },
-        { municipality: { $regex: search, $options: 'i' } },
-        { contactName: { $regex: search, $options: 'i' } },
-        { contactPhone: { $regex: search, $options: 'i' } },
+        { title: { $regex: term, $options: 'i' } },
+        { location: { $regex: term, $options: 'i' } },
+        { municipality: { $regex: term, $options: 'i' } },
+        { contactName: { $regex: term, $options: 'i' } },
+        { contactPhone: { $regex: term, $options: 'i' } },
       ];
     }
 
@@ -76,7 +78,7 @@ router.get('/listings', async (req, res) => {
 
     res.json({ success: true, count: listings.length, data: listings });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    serverError(res, error);
   }
 });
 
@@ -103,7 +105,7 @@ router.get('/users', async (req, res) => {
 
     res.json({ success: true, count: data.length, data });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    serverError(res, error);
   }
 });
 
@@ -128,7 +130,7 @@ router.patch('/listings/:id/status', async (req, res) => {
 
     res.json({ success: true, data: listing });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    serverError(res, error);
   }
 });
 
@@ -152,7 +154,7 @@ router.patch('/listings/:id/boost', async (req, res) => {
 
     res.json({ success: true, data: listing });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    serverError(res, error);
   }
 });
 
@@ -175,7 +177,7 @@ router.patch('/listings/:id/rented', async (req, res) => {
 
     res.json({ success: true, data: listing });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    serverError(res, error);
   }
 });
 
@@ -211,7 +213,7 @@ router.delete('/users/:id', async (req, res) => {
 
     res.json({ success: true, message: 'User and their listings removed' });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    serverError(res, error);
   }
 });
 

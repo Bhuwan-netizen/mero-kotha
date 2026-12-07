@@ -7,6 +7,32 @@ const cloudinary = require('../config/cloudinary');
 const Listing = require('../models/Listing');
 const User = require('../models/User');
 const { protect, optionalAuth } = require('../middleware/auth');
+const { limit } = require('../middleware/rateLimit');
+const { serverError, escapeRegex } = require('../utils/errors');
+
+// Owner details that are safe to show the public. Owner email and phone stay
+// private: all contact goes through the broker number below.
+const PUBLIC_OWNER_FIELDS = 'name';
+
+// Non-admins can create/edit listings (and upload photos) at most 30 times
+// an hour. Must run after `protect`.
+const listingWriteLimit = limit({
+  name: 'listing-write',
+  windowMs: 60 * 60 * 1000,
+  max: 30,
+  key: (req) => (req.user && req.user.role !== 'admin' ? String(req.user._id) : null),
+  message: 'You are making changes too quickly. Please try again in an hour.',
+});
+
+// Remove freshly uploaded photos from Cloudinary when a request is rejected,
+// so failed attempts don't leave unused images behind.
+const discardUploads = (req) => {
+  if (req.files && req.files.length > 0) {
+    req.files.forEach((file) => {
+      if (file.filename) cloudinary.uploader.destroy(file.filename).catch(() => {});
+    });
+  }
+};
 const {
   isValidWard,
   isActiveMunicipality,
@@ -85,8 +111,13 @@ const handleUpload = (req, res, next) => {
       }
       return res.status(400).json({ success: false, message: `Upload error: ${err.message}` });
     } else if (err) {
-      // General error
-      return res.status(400).json({ success: false, message: err.message });
+      // Our own file-type check has a friendly message; hide anything else
+      // (e.g. Cloudinary internals) behind a generic one.
+      if (err.message && err.message.startsWith('Only images')) {
+        return res.status(400).json({ success: false, message: err.message });
+      }
+      console.error('Upload error:', err);
+      return res.status(400).json({ success: false, message: 'Image upload failed. Please use JPG, PNG or WEBP images under 5MB.' });
     }
     next();
   });
@@ -95,7 +126,7 @@ const handleUpload = (req, res, next) => {
 // @desc    Create a listing
 // @route   POST /api/listings
 // @access  Private (Owners only)
-router.post('/', protect, handleUpload, async (req, res) => {
+router.post('/', protect, listingWriteLimit, handleUpload, async (req, res) => {
   try {
     const {
       title, description, municipality, ward, location, price,
@@ -108,6 +139,7 @@ router.post('/', protect, handleUpload, async (req, res) => {
     // municipalities are no longer accepted.
     const wardNum = parseInt(ward);
     if (!municipality || !isActiveMunicipality(municipality) || !isValidWard(municipality, wardNum)) {
+      discardUploads(req);
       return res.status(400).json({
         success: false,
         message: 'Please select a valid municipality and ward number',
@@ -159,12 +191,8 @@ router.post('/', protect, handleUpload, async (req, res) => {
     });
   } catch (error) {
     // Remove uploaded images from Cloudinary if creation failed
-    if (req.files && req.files.length > 0) {
-      req.files.forEach((file) => {
-        if (file.filename) cloudinary.uploader.destroy(file.filename).catch(() => {});
-      });
-    }
-    res.status(500).json({ success: false, message: error.message });
+    discardUploads(req);
+    serverError(res, error);
   }
 });
 
@@ -188,7 +216,7 @@ router.get('/', async (req, res) => {
     // municipality string (different casing, a missing "Municipality" suffix,
     // or the older "Birtamode" spelling) are still returned. Exact-string
     // matching previously hid such listings when a municipality was selected.
-    if (municipality) {
+    if (typeof municipality === 'string' && municipality) {
       query.municipality = buildMunicipalityMatcher(municipality);
     }
 
@@ -234,12 +262,15 @@ router.get('/', async (req, res) => {
     }
 
     // Filter by text search (title/location/description/municipality)
-    if (search) {
+    // The search text is matched as plain text (special characters can't
+    // be used as regex tricks) and capped at 100 characters.
+    if (typeof search === 'string' && search.trim()) {
+      const term = escapeRegex(search.trim().slice(0, 100));
       query.$or = [
-        { title: { $regex: search, $options: 'i' } },
-        { location: { $regex: search, $options: 'i' } },
-        { description: { $regex: search, $options: 'i' } },
-        { municipality: { $regex: search, $options: 'i' } },
+        { title: { $regex: term, $options: 'i' } },
+        { location: { $regex: term, $options: 'i' } },
+        { description: { $regex: term, $options: 'i' } },
+        { municipality: { $regex: term, $options: 'i' } },
       ];
     }
 
@@ -258,10 +289,10 @@ router.get('/', async (req, res) => {
 
     const [boostedListings, listings, totalCount] = await Promise.all([
       Listing.find(boostedQuery)
-        .populate('owner', 'name email phone')
+        .populate('owner', PUBLIC_OWNER_FIELDS)
         .sort({ boostedAt: -1 }),
       Listing.find(normalQuery)
-        .populate('owner', 'name email phone')
+        .populate('owner', PUBLIC_OWNER_FIELDS)
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(limitNum),
@@ -288,7 +319,7 @@ router.get('/', async (req, res) => {
       },
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    serverError(res, error);
   }
 });
 
@@ -300,7 +331,7 @@ router.get('/my', protect, async (req, res) => {
     const listings = await Listing.find({ owner: req.user._id }).sort({ createdAt: -1 });
     res.json({ success: true, count: listings.length, data: listings });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    serverError(res, error);
   }
 });
 
@@ -311,12 +342,12 @@ router.get('/saved', protect, async (req, res) => {
   try {
     const user = await User.findById(req.user._id).populate({
       path: 'savedListings',
-      populate: { path: 'owner', select: 'name email phone' },
+      populate: { path: 'owner', select: PUBLIC_OWNER_FIELDS },
     });
     const saved = (user?.savedListings || []).filter(Boolean);
     res.json({ success: true, count: saved.length, data: saved });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    serverError(res, error);
   }
 });
 
@@ -335,7 +366,7 @@ router.post('/:id/save', protect, async (req, res) => {
     );
     res.json({ success: true, message: 'Listing saved' });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    serverError(res, error);
   }
 });
 
@@ -350,7 +381,7 @@ router.delete('/:id/save', protect, async (req, res) => {
     );
     res.json({ success: true, message: 'Listing removed from saved' });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    serverError(res, error);
   }
 });
 
@@ -359,7 +390,7 @@ router.delete('/:id/save', protect, async (req, res) => {
 // @access  Public (pending/rejected listings are only visible to their owner or an admin)
 router.get('/:id', optionalAuth, async (req, res) => {
   try {
-    const listing = await Listing.findById(req.params.id).populate('owner', 'name email phone');
+    const listing = await Listing.findById(req.params.id).populate('owner', PUBLIC_OWNER_FIELDS);
 
     if (!listing) {
       return res.status(404).json({ success: false, message: 'Listing not found' });
@@ -375,7 +406,7 @@ router.get('/:id', optionalAuth, async (req, res) => {
 
     res.json({ success: true, data: listing });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    serverError(res, error);
   }
 });
 
@@ -411,23 +442,25 @@ router.delete('/:id', protect, async (req, res) => {
 
     res.json({ success: true, message: 'Listing removed successfully' });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    serverError(res, error);
   }
 });
 
 // @desc    Update a listing
 // @route   PUT /api/listings/:id
 // @access  Private (Owner only)
-router.put('/:id', protect, handleUpload, async (req, res) => {
+router.put('/:id', protect, listingWriteLimit, handleUpload, async (req, res) => {
   try {
     let listing = await Listing.findById(req.params.id);
 
     if (!listing) {
+      discardUploads(req);
       return res.status(404).json({ success: false, message: 'Listing not found' });
     }
 
     // Verify ownership (admins may update any listing)
     if (listing.owner.toString() !== req.user._id.toString() && req.user.role !== 'admin') {
+      discardUploads(req);
       return res.status(401).json({ success: false, message: 'Not authorized to update this listing' });
     }
 
@@ -444,6 +477,7 @@ router.put('/:id', protect, handleUpload, async (req, res) => {
     // Changing the municipality is only allowed to a currently offered
     // (non-rural) one. A legacy rural value can stay if left unchanged.
     if (municipality && municipality !== listing.municipality && !isActiveMunicipality(municipality)) {
+      discardUploads(req);
       return res.status(400).json({
         success: false,
         message: 'Please select a valid municipality',
@@ -456,6 +490,7 @@ router.put('/:id', protect, handleUpload, async (req, res) => {
     if (ward) {
       const wardNum = parseInt(ward);
       if (!isValidWard(effectiveMunicipality, wardNum)) {
+        discardUploads(req);
         return res.status(400).json({
           success: false,
           message: 'Please select a valid ward number for the chosen municipality',
@@ -472,9 +507,10 @@ router.put('/:id', protect, handleUpload, async (req, res) => {
       listing.price = (isNegotiable === 'true' || isNegotiable === true) && (!price || parseFloat(price) === 0) ? 0 : parseFloat(price);
     }
 
-    // A previously rejected listing goes back into the verification queue
-    // once the owner edits it.
-    if (listing.status === 'rejected') {
+    // Any edit by the owner sends the listing back to the verification queue
+    // (approved or rejected), so changes are checked before they go public.
+    // Admin edits keep the current status.
+    if (req.user.role !== 'admin' && listing.status !== 'pending') {
       listing.status = 'pending';
       listing.rejectionReason = '';
     }
@@ -524,12 +560,8 @@ router.put('/:id', protect, handleUpload, async (req, res) => {
     res.json({ success: true, data: listing });
   } catch (error) {
     // Remove newly uploaded images from Cloudinary if update failed
-    if (req.files && req.files.length > 0) {
-      req.files.forEach((file) => {
-        if (file.filename) cloudinary.uploader.destroy(file.filename).catch(() => {});
-      });
-    }
-    res.status(500).json({ success: false, message: error.message });
+    discardUploads(req);
+    serverError(res, error);
   }
 });
 

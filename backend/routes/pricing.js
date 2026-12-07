@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const Pricing = require('../models/Pricing');
 const { protect, admin } = require('../middleware/auth');
+const { serverError } = require('../utils/errors');
 
 // @desc    Get current service pricing (shown in the public Pricing modal)
 // @route   GET /api/pricing
@@ -11,7 +12,7 @@ router.get('/', async (req, res) => {
     const pricing = await Pricing.getSingleton();
     res.json({ success: true, data: pricing });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    serverError(res, error);
   }
 });
 
@@ -45,7 +46,7 @@ router.put('/', protect, admin, async (req, res) => {
     await pricing.save();
     res.json({ success: true, data: pricing, message: 'Pricing updated successfully' });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    serverError(res, error);
   }
 });
 

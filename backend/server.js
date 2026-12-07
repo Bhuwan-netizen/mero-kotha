@@ -3,16 +3,25 @@ const cors = require('cors');
 const path = require('path');
 const dotenv = require('dotenv');
 const connectDB = require('./config/db');
+const securityHeaders = require('./middleware/securityHeaders');
 
 // Load environment variables
 dotenv.config();
+
+// Log unexpected async errors instead of letting one bad request crash the
+// whole server (Express 4 doesn't catch errors thrown in async routes).
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled promise rejection:', reason);
+});
 
 // Connect to MongoDB
 connectDB();
 
 const app = express();
+app.disable('x-powered-by');
 
 // Middleware
+app.use(securityHeaders);
 app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
@@ -33,10 +42,14 @@ app.get('/', (req, res) => {
 
 // Error handling middleware
 app.use((err, req, res, next) => {
+  // Bad JSON from the client is the client's fault; say so plainly.
+  if (err.type === 'entity.parse.failed' || err.type === 'entity.too.large') {
+    return res.status(400).json({ success: false, message: 'Invalid request body' });
+  }
   console.error(err.stack);
   res.status(500).json({
     success: false,
-    message: err.message || 'Server Error',
+    message: 'Something went wrong. Please try again.',
   });
 });
 

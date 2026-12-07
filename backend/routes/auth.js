@@ -1,9 +1,41 @@
 const express = require('express');
 const router = express.Router();
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const { OAuth2Client } = require('google-auth-library');
 const User = require('../models/User');
 const { protect } = require('../middleware/auth');
+const { limit, failures, clientIp } = require('../middleware/rateLimit');
+const { serverError } = require('../utils/errors');
+
+// Only accept plain text for these fields; anything else (objects, arrays,
+// numbers) is treated as empty so it can't crash the server.
+const text = (value) => (typeof value === 'string' ? value : '');
+
+// Compare secrets without leaking timing information.
+const safeEqual = (a, b) => {
+  const ha = crypto.createHash('sha256').update(String(a)).digest();
+  const hb = crypto.createHash('sha256').update(String(b)).digest();
+  return crypto.timingSafeEqual(ha, hb);
+};
+
+// Rate limits
+const FIFTEEN_MIN = 15 * 60 * 1000;
+const registerLimit = limit({
+  name: 'register',
+  windowMs: 60 * 60 * 1000,
+  max: 10,
+  message: 'Too many sign-up attempts. Please try again in an hour.',
+});
+const googleLimit = limit({
+  name: 'google',
+  windowMs: FIFTEEN_MIN,
+  max: 30,
+  message: 'Too many sign-in attempts. Please try again in a few minutes.',
+});
+// Wrong passwords: 10 per account and 30 per IP every 15 minutes.
+const loginFailsByEmail = failures({ name: 'login-email', windowMs: FIFTEEN_MIN, max: 10 });
+const loginFailsByIp = failures({ name: 'login-ip', windowMs: FIFTEEN_MIN, max: 30 });
 
 // Google OAuth client for verifying ID tokens
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
@@ -18,11 +50,17 @@ const generateToken = (id) => {
 // @desc    Register a new user (Owner)
 // @route   POST /api/auth/register
 // @access  Public
-router.post('/register', async (req, res) => {
-  const { name, email, phone, password, adminCode } = req.body;
+router.post('/register', registerLimit, async (req, res) => {
+  const { name, password, adminCode } = req.body;
+  const email = text(req.body.email);
+  const phone = text(req.body.phone);
 
   // Normalize email so stray whitespace/case never causes a false mismatch
-  const normalizedEmail = (email || '').trim().toLowerCase();
+  const normalizedEmail = email.trim().toLowerCase();
+
+  if (!normalizedEmail || typeof password !== 'string' || !password) {
+    return res.status(400).json({ success: false, message: 'Please add an email and password' });
+  }
 
   // Phone number is required for email/password registration
   if (!phone || !phone.trim()) {
@@ -41,7 +79,7 @@ router.post('/register', async (req, res) => {
     // secret code (set in ADMIN_SIGNUP_CODE) is supplied at signup.
     let role = 'user';
     if (adminCode) {
-      if (!process.env.ADMIN_SIGNUP_CODE || adminCode !== process.env.ADMIN_SIGNUP_CODE) {
+      if (!process.env.ADMIN_SIGNUP_CODE || !safeEqual(adminCode, process.env.ADMIN_SIGNUP_CODE)) {
         return res.status(400).json({ success: false, message: 'Invalid admin code' });
       }
       role = 'admin';
@@ -49,9 +87,9 @@ router.post('/register', async (req, res) => {
 
     // Create user
     const user = await User.create({
-      name,
+      name: text(name).trim(),
       email: normalizedEmail,
-      phone,
+      phone: phone.trim(),
       password,
       role,
     });
@@ -70,7 +108,7 @@ router.post('/register', async (req, res) => {
       res.status(400).json({ success: false, message: 'Invalid user data' });
     }
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    serverError(res, error);
   }
 });
 
@@ -78,19 +116,34 @@ router.post('/register', async (req, res) => {
 // @route   POST /api/auth/login
 // @access  Public
 router.post('/login', async (req, res) => {
-  const { email, password } = req.body;
+  const email = text(req.body.email);
+  const password = text(req.body.password);
 
   // Normalize email the same way it's normalized at registration time.
   // Without this, a stray leading/trailing space (common with mobile
   // keyboards/autofill/copy-paste) makes findOne() miss an otherwise
   // correct account and the user sees "Invalid email or password".
-  const normalizedEmail = (email || '').trim().toLowerCase();
+  const normalizedEmail = email.trim().toLowerCase();
+  const ip = clientIp(req);
+
+  if (!normalizedEmail || !password) {
+    return res.status(400).json({ success: false, message: 'Please enter your email and password' });
+  }
+
+  // Too many wrong passwords recently? Make them wait.
+  if (loginFailsByEmail.isBlocked(normalizedEmail) || loginFailsByIp.isBlocked(ip)) {
+    return res.status(429).json({
+      success: false,
+      message: 'Too many failed login attempts. Please wait 15 minutes and try again.',
+    });
+  }
 
   try {
     // Check for user
     const user = await User.findOne({ email: normalizedEmail }).select('+password');
 
     if (user && (await user.matchPassword(password))) {
+      loginFailsByEmail.reset(normalizedEmail);
       res.json({
         success: true,
         _id: user._id,
@@ -101,10 +154,12 @@ router.post('/login', async (req, res) => {
         token: generateToken(user._id),
       });
     } else {
+      loginFailsByEmail.record(normalizedEmail);
+      loginFailsByIp.record(ip);
       res.status(401).json({ success: false, message: 'Invalid email or password' });
     }
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    serverError(res, error);
   }
 });
 
@@ -128,15 +183,15 @@ router.get('/profile', protect, async (req, res) => {
       res.status(404).json({ success: false, message: 'User not found' });
     }
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    serverError(res, error);
   }
 });
 
 // @desc    Sign in / sign up with Google
 // @route   POST /api/auth/google
 // @access  Public
-router.post('/google', async (req, res) => {
-  const { credential } = req.body;
+router.post('/google', googleLimit, async (req, res) => {
+  const credential = text(req.body.credential);
 
   if (!credential) {
     return res.status(400).json({ success: false, message: 'Google credential is required' });
@@ -161,10 +216,14 @@ router.post('/google', async (req, res) => {
     let user = await User.findOne({ $or: [{ googleId }, { email }] });
 
     if (user) {
-      // Link the Google account to an existing email-based account if needed
+      // Link the Google account to an existing email-based account if needed.
+      // Sign-up never proves the person owns the email, so someone could have
+      // registered this email first with their own password. Google has now
+      // proven who really owns the email, so remove that password: from here
+      // on this account is opened with Google only.
       if (!user.googleId) {
+        await User.updateOne({ _id: user._id }, { $set: { googleId }, $unset: { password: 1 } });
         user.googleId = googleId;
-        await user.save();
       }
     } else {
       // Create a brand-new Google user (no password, phone collected later)
@@ -195,7 +254,7 @@ router.post('/google', async (req, res) => {
 // @route   PUT /api/auth/phone
 // @access  Private
 router.put('/phone', protect, async (req, res) => {
-  const { phone } = req.body;
+  const phone = text(req.body.phone);
 
   if (!phone || !phone.trim()) {
     return res.status(400).json({ success: false, message: 'Please provide a valid phone number' });
@@ -219,7 +278,7 @@ router.put('/phone', protect, async (req, res) => {
       role: user.role,
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    serverError(res, error);
   }
 });
 
