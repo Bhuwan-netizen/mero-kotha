@@ -61,7 +61,10 @@ const EditListing = () => {
   useEffect(() => {
     const fetchListing = async () => {
       try {
-        const res = await fetch(`${API_URL}/listings/${id}`);
+        // Send the login token so owners can load their own pending listings.
+        const res = await fetch(`${API_URL}/listings/${id}`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
         const data = await res.json();
 
         if (data.success) {
