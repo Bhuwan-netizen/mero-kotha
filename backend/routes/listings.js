@@ -10,10 +10,6 @@ const { protect, optionalAuth } = require('../middleware/auth');
 const { limit } = require('../middleware/rateLimit');
 const { serverError, escapeRegex } = require('../utils/errors');
 
-// Owner details that are safe to show the public. Owner email and phone stay
-// private: all contact goes through the broker number below.
-const PUBLIC_OWNER_FIELDS = 'name';
-
 // Non-admins can create/edit listings (and upload photos) at most 30 times
 // an hour. Must run after `protect`.
 const listingWriteLimit = limit({
@@ -42,10 +38,24 @@ const {
   TENANT_OPTIONS,
   AMENITIES,
 } = require('../config/jhapa');
+const { parseContactPhone, isOldSitePhone } = require('../config/contactPhone');
 
-// All customer <-> owner contact goes through the site admin. Every listing's
-// contact phone is forced to this number regardless of what the owner submits.
-const BROKER_PHONE = '9815910188';
+// The only owner detail these routes may send out. The owner's account email
+// and phone are private; customers use the listing's own contactPhone.
+const PUBLIC_OWNER_FIELDS = 'name';
+
+// Check the contact phone submitted with a listing. Returns { phone } or
+// { error }. Only an admin may use the site's own number on a listing.
+const checkContactPhone = (raw, user) => {
+  const phone = parseContactPhone(raw);
+  if (!phone) {
+    return { error: 'Please add a valid contact phone number, e.g. 98XXXXXXXX' };
+  }
+  if (isOldSitePhone(phone) && user.role !== 'admin') {
+    return { error: 'Please add your own contact phone number, not the Mero Kotha number' };
+  }
+  return { phone };
+};
 
 // Normalize the amenities payload (sent as JSON string or array) to a clean
 // list limited to known amenity values.
@@ -146,6 +156,13 @@ router.post('/', protect, listingWriteLimit, handleUpload, async (req, res) => {
       });
     }
 
+    // Owners must give their own contact number
+    const contact = checkContactPhone(req.body.contactPhone, req.user);
+    if (contact.error) {
+      discardUploads(req);
+      return res.status(400).json({ success: false, message: contact.error });
+    }
+
     // Property type must be one of the allowed values
     const type = PROPERTY_TYPES.includes(propertyType) ? propertyType : 'Room';
 
@@ -180,8 +197,8 @@ router.post('/', protect, listingWriteLimit, handleUpload, async (req, res) => {
       isNegotiable: isNegotiableBool,
       images: imagePaths,
       contactName: contactName || req.user.name,
-      // Locked: all inquiries go through the admin's phone.
-      contactPhone: BROKER_PHONE,
+      contactPhone: contact.phone,
+      contactPhoneFromOwner: true,
     });
 
     res.status(201).json({
@@ -470,6 +487,22 @@ router.put('/:id', protect, listingWriteLimit, handleUpload, async (req, res) =>
       propertyType, furnishing, bedrooms, bathrooms, amenities, preferredTenant,
     } = req.body;
 
+    // Save a newly entered contact number. If none was sent, keep the current
+    // one, unless this is an older listing that has no number of its own yet:
+    // then the owner has to add it. (Admins can still edit such a listing.)
+    const rawPhone = req.body.contactPhone;
+    const hasOwnPhone = listing.contactPhone
+      && (listing.contactPhoneFromOwner || !isOldSitePhone(listing.contactPhone));
+    if (rawPhone || (!hasOwnPhone && req.user.role !== 'admin')) {
+      const contact = checkContactPhone(rawPhone, req.user);
+      if (contact.error) {
+        discardUploads(req);
+        return res.status(400).json({ success: false, message: contact.error });
+      }
+      listing.contactPhone = contact.phone;
+      listing.contactPhoneFromOwner = true;
+    }
+
     // Resolve the municipality being saved (new value or the existing one) so
     // the ward range is validated against the correct local level.
     const effectiveMunicipality = municipality || listing.municipality;
@@ -519,9 +552,6 @@ router.put('/:id', protect, listingWriteLimit, handleUpload, async (req, res) =>
     if (description) listing.description = description;
     if (location) listing.location = location;
     if (contactName) listing.contactName = contactName;
-    // Locked: contact phone is always the admin's number (also fixes any
-    // older listings that were saved with the owner's own phone).
-    listing.contactPhone = BROKER_PHONE;
 
     // New listing detail fields
     if (propertyType && PROPERTY_TYPES.includes(propertyType)) listing.propertyType = propertyType;

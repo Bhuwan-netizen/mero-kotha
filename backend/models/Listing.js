@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { isOldSitePhone } = require('../config/contactPhone');
 
 const ListingSchema = new mongoose.Schema(
   {
@@ -87,9 +88,18 @@ const ListingSchema = new mongoose.Schema(
       type: String,
       required: [true, 'Please add a contact person name'],
     },
+    // Entered by the owner for this listing and shown publicly. Not required
+    // here because older listings have none; the routes require it whenever an
+    // owner creates or edits a listing.
     contactPhone: {
       type: String,
-      required: [true, 'Please add a contact phone number'],
+      default: '',
+    },
+    // True once contactPhone was typed in on the listing form, as opposed to
+    // the site number that used to be filled in automatically.
+    contactPhoneFromOwner: {
+      type: Boolean,
+      default: false,
     },
     // Every new listing must be reviewed by an admin before it appears
     // publicly. Owners can still see their own pending/rejected listings
@@ -131,6 +141,17 @@ const ListingSchema = new mongoose.Schema(
   },
   {
     timestamps: true,
+    toJSON: {
+      // Applies to every API response: never send out the old site number
+      // that was filled in automatically.
+      transform: (doc, ret) => {
+        if (!ret.contactPhoneFromOwner && isOldSitePhone(ret.contactPhone)) {
+          ret.contactPhone = '';
+        }
+        delete ret.contactPhoneFromOwner;
+        return ret;
+      },
+    },
   }
 );
 

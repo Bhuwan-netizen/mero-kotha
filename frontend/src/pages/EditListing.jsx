@@ -14,7 +14,7 @@ import { cldImg, IMG } from '../utils/cloudinary';
 
 const EditListing = () => {
   const { id } = useParams();
-  const { token, API_URL } = useContext(AuthContext);
+  const { user, token, API_URL } = useContext(AuthContext);
   const navigate = useNavigate();
   const fileInputRef = useRef(null);
 
@@ -33,6 +33,7 @@ const EditListing = () => {
   const [price, setPrice] = useState('');
   const [isNegotiable, setIsNegotiable] = useState(false);
   const [contactName, setContactName] = useState('');
+  const [contactPhone, setContactPhone] = useState('');
   const [existingImages, setExistingImages] = useState([]);
 
   const wardOptions = getWardOptions(municipality);
@@ -83,6 +84,7 @@ const EditListing = () => {
           setPrice(l.price === 0 ? '' : String(l.price));
           setIsNegotiable(l.isNegotiable || false);
           setContactName(l.contactName);
+          setContactPhone(l.contactPhone || '');
           setExistingImages(l.images || []);
         } else {
           setError(data.message || 'Failed to fetch listing data.');
@@ -96,7 +98,7 @@ const EditListing = () => {
     };
 
     fetchListing();
-  }, [id, API_URL]);
+  }, [id, API_URL, token]);
 
   // Handle new image selection
   const handleImageChange = (e) => {
@@ -192,6 +194,7 @@ const EditListing = () => {
     formData.append('price', isNegotiable && !price ? '0' : price);
     formData.append('isNegotiable', isNegotiable);
     formData.append('contactName', contactName);
+    formData.append('contactPhone', contactPhone.trim());
 
     // Append new images if selected
     selectedImages.forEach((image) => {
@@ -553,18 +556,20 @@ const EditListing = () => {
             />
           </div>
 
-          {/* Contact phone is handled by the Mero Kotha team */}
+          {/* The owner's own number, shown publicly on the listing */}
           <div className="form-group">
-            <label>Contact Phone Number</label>
+            <label htmlFor="contactPhone">Contact Phone Number *</label>
             <input
               type="tel"
+              id="contactPhone"
               className="form-control"
-              value="9815910188 (Mero Kotha)"
-              disabled
-              readOnly
+              placeholder="e.g. 98XXXXXXXX"
+              value={contactPhone}
+              onChange={(e) => setContactPhone(e.target.value)}
+              required={user?.role !== 'admin'}
             />
             <small style={{ color: 'var(--text-light, #777)' }}>
-              All inquiries are handled through the Mero Kotha team, who will connect interested customers with you.
+              Enter your own number. It will be shown publicly so customers can call you.
             </small>
           </div>
         </div>

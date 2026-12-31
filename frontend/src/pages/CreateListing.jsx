@@ -31,6 +31,7 @@ const CreateListing = () => {
   const [price, setPrice] = useState('');
   const [isNegotiable, setIsNegotiable] = useState(false);
   const [contactName, setContactName] = useState(user?.name || '');
+  const [contactPhone, setContactPhone] = useState('');
 
   // Ward options depend on the selected municipality
   const wardOptions = getWardOptions(municipality);
@@ -120,7 +121,7 @@ const CreateListing = () => {
     setError('');
 
     // Field validation
-    if (!title || !description || !municipality || !location || !propertyType || (!isNegotiable && !price) || !contactName) {
+    if (!title || !description || !municipality || !location || !propertyType || (!isNegotiable && !price) || !contactName || !contactPhone.trim()) {
       setError('Please fill in all required fields.');
       return;
     }
@@ -163,6 +164,7 @@ const CreateListing = () => {
     formData.append('price', isNegotiable && !price ? '0' : price);
     formData.append('isNegotiable', isNegotiable);
     formData.append('contactName', contactName);
+    formData.append('contactPhone', contactPhone.trim());
 
     // Append images
     selectedImages.forEach((image) => {
@@ -483,18 +485,20 @@ const CreateListing = () => {
             />
           </div>
 
-          {/* Contact phone is handled by the Mero Kotha team */}
+          {/* The owner's own number, shown publicly on the listing */}
           <div className="form-group">
-            <label>Contact Phone Number</label>
+            <label htmlFor="contactPhone">Contact Phone Number *</label>
             <input
               type="tel"
+              id="contactPhone"
               className="form-control"
-              value="9815910188 (Mero Kotha)"
-              disabled
-              readOnly
+              placeholder="e.g. 98XXXXXXXX"
+              value={contactPhone}
+              onChange={(e) => setContactPhone(e.target.value)}
+              required
             />
             <small style={{ color: 'var(--text-light, #777)' }}>
-              All inquiries are handled through the Mero Kotha team, who will connect interested customers with you.
+              Enter your own number. It will be shown publicly so customers can call you.
             </small>
           </div>
         </div>

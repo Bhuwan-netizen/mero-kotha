@@ -294,29 +294,37 @@ const ListingDetail = () => {
                   <span>{contactName}</span>
                 </div>
 
-                <div className="contact-row" style={{ fontSize: '1.2rem', marginBottom: '1.5rem' }}>
-                  <Smartphone size={20} />
-                  <a href={`tel:${contactPhone}`} style={{ color: 'var(--primary)', fontWeight: 700 }}>
-                    {contactPhone}
-                  </a>
-                </div>
+                {contactPhone ? (
+                  <>
+                    <div className="contact-row" style={{ fontSize: '1.2rem', marginBottom: '1.5rem' }}>
+                      <Smartphone size={20} />
+                      <a href={`tel:${contactPhone}`} style={{ color: 'var(--primary)', fontWeight: 700 }}>
+                        {contactPhone}
+                      </a>
+                    </div>
 
-                <a href={`tel:${contactPhone}`} className="btn btn-primary" style={{ width: '100%', textDecoration: 'none' }}>
-                  <Phone size={16} />
-                  Call Owner Now
-                </a>
+                    <a href={`tel:${contactPhone}`} className="btn btn-primary" style={{ width: '100%', textDecoration: 'none' }}>
+                      <Phone size={16} />
+                      Call Owner Now
+                    </a>
 
-                {whatsappLink && (
-                  <a
-                    href={whatsappLink}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn btn-whatsapp"
-                    style={{ width: '100%', textDecoration: 'none', marginTop: '0.75rem' }}
-                  >
-                    <MessageCircle size={16} />
-                    Message on WhatsApp
-                  </a>
+                    {whatsappLink && (
+                      <a
+                        href={whatsappLink}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="btn btn-whatsapp"
+                        style={{ width: '100%', textDecoration: 'none', marginTop: '0.75rem' }}
+                      >
+                        <MessageCircle size={16} />
+                        Message on WhatsApp
+                      </a>
+                    )}
+                  </>
+                ) : (
+                  <p style={{ color: 'var(--text-muted)' }}>
+                    The owner has not added a contact number yet.
+                  </p>
                 )}
               </div>
             </div>

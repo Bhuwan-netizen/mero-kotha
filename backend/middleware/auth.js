@@ -2,37 +2,31 @@ const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 
 const protect = async (req, res, next) => {
-  let token;
+  const header = req.headers.authorization || '';
+  const token = header.startsWith('Bearer') ? header.split(' ')[1] : '';
 
-  // Check if authorization header starts with Bearer
-  if (
-    req.headers.authorization &&
-    req.headers.authorization.startsWith('Bearer')
-  ) {
-    try {
-      // Get token from header
-      token = req.headers.authorization.split(' ')[1];
-
-      // Verify token
-      const decoded = jwt.verify(token, process.env.JWT_SECRET);
-
-      // Get user from the token (exclude password)
-      req.user = await User.findById(decoded.id).select('-password');
-
-      if (!req.user) {
-        return res.status(401).json({ success: false, message: 'Not authorized, user not found' });
-      }
-
-      next();
-    } catch (error) {
-      console.error('Auth verification error:', error);
-      res.status(401).json({ success: false, message: 'Not authorized, token failed' });
-    }
-  }
-
+  // Send exactly one response per request: replying twice throws, and an
+  // error thrown here would take the whole server down.
   if (!token) {
-    res.status(401).json({ success: false, message: 'Not authorized, no token provided' });
+    return res.status(401).json({ success: false, message: 'Not authorized, no token provided' });
   }
+
+  try {
+    // Verify token
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+
+    // Get user from the token (exclude password)
+    req.user = await User.findById(decoded.id).select('-password');
+  } catch (error) {
+    console.error('Auth verification error:', error);
+    return res.status(401).json({ success: false, message: 'Not authorized, token failed' });
+  }
+
+  if (!req.user) {
+    return res.status(401).json({ success: false, message: 'Not authorized, user not found' });
+  }
+
+  next();
 };
 
 // Restrict a route to admins only. Must run AFTER `protect`.

@@ -63,7 +63,7 @@ router.post('/register', registerLimit, async (req, res) => {
   }
 
   // Phone number is required for email/password registration
-  if (!phone || !phone.trim()) {
+  if (!phone.trim()) {
     return res.status(400).json({ success: false, message: 'Please add a contact phone number' });
   }
 
@@ -256,7 +256,7 @@ router.post('/google', googleLimit, async (req, res) => {
 router.put('/phone', protect, async (req, res) => {
   const phone = text(req.body.phone);
 
-  if (!phone || !phone.trim()) {
+  if (!phone.trim()) {
     return res.status(400).json({ success: false, message: 'Please provide a valid phone number' });
   }
 
