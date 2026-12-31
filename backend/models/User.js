@@ -1,6 +1,14 @@
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
 
+// Each part of this pattern can match in only one way, so checking even a very
+// long junk value stays fast. Nested repeats like (\w+)* would freeze the server.
+const EMAIL_PATTERN = /^[\w.+%-]+@[\w-]+(\.[\w-]+)+$/;
+const MAX_EMAIL_LENGTH = 254;
+
+const isValidEmail = (value) =>
+  typeof value === 'string' && value.length <= MAX_EMAIL_LENGTH && EMAIL_PATTERN.test(value);
+
 const UserSchema = new mongoose.Schema(
   {
     name: {
@@ -11,10 +19,7 @@ const UserSchema = new mongoose.Schema(
       type: String,
       required: [true, 'Please add an email'],
       unique: true,
-      match: [
-        /^\w+([\.-]?\w+)*@\w+([\.-]?\w+)*(\.\w{2,3})+$/,
-        'Please add a valid email',
-      ],
+      validate: [isValidEmail, 'Please add a valid email'],
       lowercase: true,
       trim: true,
     },
@@ -44,6 +49,12 @@ const UserSchema = new mongoose.Schema(
       ],
       minlength: 6,
       select: false,
+    },
+    // Raised to sign the account out everywhere: login tokens carry the version
+    // they were issued with and stop working once it changes.
+    tokenVersion: {
+      type: Number,
+      default: 0,
     },
     // Listings this user has saved / bookmarked (favorites).
     savedListings: [
@@ -80,3 +91,4 @@ UserSchema.methods.matchPassword = async function (enteredPassword) {
 };
 
 module.exports = mongoose.model('User', UserSchema);
+module.exports.isValidEmail = isValidEmail;

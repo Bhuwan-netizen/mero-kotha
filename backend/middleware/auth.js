@@ -1,6 +1,16 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 
+// Find the user a login token belongs to. Returns null if the user is gone or
+// was signed out since the token was issued. Tokens from before versions
+// existed count as version 0.
+const findTokenUser = async (token) => {
+  const decoded = jwt.verify(token, process.env.JWT_SECRET);
+  const user = await User.findById(decoded.id).select('-password');
+  if (!user || (decoded.v || 0) !== (user.tokenVersion || 0)) return null;
+  return user;
+};
+
 const protect = async (req, res, next) => {
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer') ? header.split(' ')[1] : '';
@@ -12,11 +22,7 @@ const protect = async (req, res, next) => {
   }
 
   try {
-    // Verify token
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-
-    // Get user from the token (exclude password)
-    req.user = await User.findById(decoded.id).select('-password');
+    req.user = await findTokenUser(token);
   } catch (error) {
     console.error('Auth verification error:', error);
     return res.status(401).json({ success: false, message: 'Not authorized, token failed' });
@@ -47,8 +53,7 @@ const optionalAuth = async (req, res, next) => {
   if (header && header.startsWith('Bearer')) {
     try {
       const token = header.split(' ')[1];
-      const decoded = jwt.verify(token, process.env.JWT_SECRET);
-      req.user = await User.findById(decoded.id).select('-password');
+      req.user = await findTokenUser(token);
     } catch (error) {
       // Invalid/expired token on a public route — just proceed anonymously.
     }

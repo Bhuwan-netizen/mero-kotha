@@ -44,6 +44,14 @@ const { parseContactPhone, isOldSitePhone } = require('../config/contactPhone');
 // and phone are private; customers use the listing's own contactPhone.
 const PUBLIC_OWNER_FIELDS = 'name';
 
+// Listings that aren't approved are only visible to their owner and admins.
+const canView = (listing, user) => {
+  if (listing.status === 'approved') return true;
+  if (!user) return false;
+  const ownerId = listing.owner?._id || listing.owner;
+  return user.role === 'admin' || String(ownerId) === String(user._id);
+};
+
 // Check the contact phone submitted with a listing. Returns { phone } or
 // { error }. Only an admin may use the site's own number on a listing.
 const checkContactPhone = (raw, user) => {
@@ -361,7 +369,7 @@ router.get('/saved', protect, async (req, res) => {
       path: 'savedListings',
       populate: { path: 'owner', select: PUBLIC_OWNER_FIELDS },
     });
-    const saved = (user?.savedListings || []).filter(Boolean);
+    const saved = (user?.savedListings || []).filter((l) => l && canView(l, req.user));
     res.json({ success: true, count: saved.length, data: saved });
   } catch (error) {
     serverError(res, error);
@@ -374,7 +382,7 @@ router.get('/saved', protect, async (req, res) => {
 router.post('/:id/save', protect, async (req, res) => {
   try {
     const listing = await Listing.findById(req.params.id);
-    if (!listing) {
+    if (!listing || !canView(listing, req.user)) {
       return res.status(404).json({ success: false, message: 'Listing not found' });
     }
     await User.updateOne(
@@ -409,16 +417,8 @@ router.get('/:id', optionalAuth, async (req, res) => {
   try {
     const listing = await Listing.findById(req.params.id).populate('owner', PUBLIC_OWNER_FIELDS);
 
-    if (!listing) {
+    if (!listing || !canView(listing, req.user)) {
       return res.status(404).json({ success: false, message: 'Listing not found' });
-    }
-
-    if (listing.status !== 'approved') {
-      const isOwner = req.user && listing.owner._id.toString() === req.user._id.toString();
-      const isAdmin = req.user && req.user.role === 'admin';
-      if (!isOwner && !isAdmin) {
-        return res.status(404).json({ success: false, message: 'Listing not found' });
-      }
     }
 
     res.json({ success: true, data: listing });

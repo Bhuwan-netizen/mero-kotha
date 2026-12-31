@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const { OAuth2Client } = require('google-auth-library');
 const User = require('../models/User');
+const { isValidEmail } = User;
 const { protect } = require('../middleware/auth');
 const { limit, failures, clientIp } = require('../middleware/rateLimit');
 const { serverError } = require('../utils/errors');
@@ -41,8 +42,8 @@ const loginFailsByIp = failures({ name: 'login-ip', windowMs: FIFTEEN_MIN, max: 
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 
 // Generate JWT token
-const generateToken = (id) => {
-  return jwt.sign({ id }, process.env.JWT_SECRET, {
+const generateToken = (user) => {
+  return jwt.sign({ id: user._id, v: user.tokenVersion || 0 }, process.env.JWT_SECRET, {
     expiresIn: '30d',
   });
 };
@@ -60,6 +61,10 @@ router.post('/register', registerLimit, async (req, res) => {
 
   if (!normalizedEmail || typeof password !== 'string' || !password) {
     return res.status(400).json({ success: false, message: 'Please add an email and password' });
+  }
+
+  if (!isValidEmail(normalizedEmail)) {
+    return res.status(400).json({ success: false, message: 'Please add a valid email' });
   }
 
   // Phone number is required for email/password registration
@@ -102,7 +107,7 @@ router.post('/register', registerLimit, async (req, res) => {
         email: user.email,
         phone: user.phone,
         role: user.role,
-        token: generateToken(user._id),
+        token: generateToken(user),
       });
     } else {
       res.status(400).json({ success: false, message: 'Invalid user data' });
@@ -138,12 +143,18 @@ router.post('/login', async (req, res) => {
     });
   }
 
+  // Count this attempt before the password check starts, so many guesses sent
+  // at once can't all slip in under the limit.
+  loginFailsByEmail.record(normalizedEmail);
+  loginFailsByIp.record(ip);
+
   try {
     // Check for user
     const user = await User.findOne({ email: normalizedEmail }).select('+password');
 
     if (user && (await user.matchPassword(password))) {
       loginFailsByEmail.reset(normalizedEmail);
+      loginFailsByIp.undo(ip);
       res.json({
         success: true,
         _id: user._id,
@@ -151,14 +162,15 @@ router.post('/login', async (req, res) => {
         email: user.email,
         phone: user.phone,
         role: user.role,
-        token: generateToken(user._id),
+        token: generateToken(user),
       });
     } else {
-      loginFailsByEmail.record(normalizedEmail);
-      loginFailsByIp.record(ip);
       res.status(401).json({ success: false, message: 'Invalid email or password' });
     }
   } catch (error) {
+    // A server problem isn't a wrong password
+    loginFailsByEmail.undo(normalizedEmail);
+    loginFailsByIp.undo(ip);
     serverError(res, error);
   }
 });
@@ -220,10 +232,14 @@ router.post('/google', googleLimit, async (req, res) => {
       // Sign-up never proves the person owns the email, so someone could have
       // registered this email first with their own password. Google has now
       // proven who really owns the email, so remove that password: from here
-      // on this account is opened with Google only.
+      // on this account is opened with Google only. Raising tokenVersion also
+      // signs out anyone who logged in with that password.
       if (!user.googleId) {
-        await User.updateOne({ _id: user._id }, { $set: { googleId }, $unset: { password: 1 } });
-        user.googleId = googleId;
+        user = await User.findOneAndUpdate(
+          { _id: user._id },
+          { $set: { googleId }, $unset: { password: 1 }, $inc: { tokenVersion: 1 } },
+          { new: true }
+        );
       }
     } else {
       // Create a brand-new Google user (no password, phone collected later)
@@ -241,7 +257,7 @@ router.post('/google', googleLimit, async (req, res) => {
       email: user.email,
       phone: user.phone || '',
       role: user.role,
-      token: generateToken(user._id),
+      token: generateToken(user),
       needsPhone: !user.phone,
     });
   } catch (error) {

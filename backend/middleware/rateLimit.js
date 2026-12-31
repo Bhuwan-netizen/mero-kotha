@@ -46,7 +46,9 @@ const limit = ({ name, windowMs, max, key, message }) => (req, res, next) => {
   next();
 };
 
-// For counting failures only (e.g. wrong passwords).
+// For counting failures only (e.g. wrong passwords). Call `record` before
+// checking the password, so guesses sent at the same time are all counted, and
+// `undo` if the attempt turns out not to be a failure.
 const failures = ({ name, windowMs, max }) => ({
   isBlocked(id) {
     const b = buckets.get(`${name}:${id}`);
@@ -54,6 +56,10 @@ const failures = ({ name, windowMs, max }) => ({
   },
   record(id) {
     getBucket(`${name}:${id}`, windowMs).count += 1;
+  },
+  undo(id) {
+    const b = buckets.get(`${name}:${id}`);
+    if (b && b.count > 0) b.count -= 1;
   },
   reset(id) {
     buckets.delete(`${name}:${id}`);
